@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>火山岩モード組成・自動仮判定＆同定ツール（HEIC対応）</title>
+  <!-- HEICをブラウザ内でJPGに変換するライブラリ -->
+  <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
+  <style>
+    body { font-family: "Hiragino Sans", "Meiryo", sans-serif; margin: 0; padding: 16px; background: #f4f6f9; color: #333; }
+    h1 { font-size: 1.35rem; margin: 0 0 12px; color: #1a365d; }
+    .container { display: flex; flex-wrap: wrap; gap: 16px; }
+    .panel { background: #fff; padding: 16px; border-radius: 10px; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+    .left { flex: 1 1 560px; }
+    .right { flex: 1 1 320px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    button, select, input[type="file"] { font-size: 0.9rem; padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; cursor: pointer; }
+    .auto-btn { background: #7c3aed; color: #fff; border: none; font-weight: bold; }
+    .auto-btn:hover { background: #6d28d9; }
+    .auto-all-btn { background: #2563eb; color: #fff; border: none; font-weight: bold; }
+    .auto-all-btn:hover { background: #1d4ed8; }
+    .mineral-btn { color: #fff; border: none; font-weight: bold; opacity: 0.85; transition: 0.15s; }
+    .mineral-btn.active { opacity: 1; outline: 3px solid #1e293b; transform: scale(1.03); }
+    #statusBar { font-size: 0.9rem; font-weight: bold; color: #2563eb; margin-bottom: 8px; min-height: 1.2em; }
+    #canvasWrap { position: relative; display: inline-block; max-width: 100%; background: #111; border-radius: 8px; overflow: hidden; }
+    canvas { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.9rem; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: center; }
+    th { background: #f1f5f9; }
+    .result-box { margin-top: 14px; padding: 12px; background: #eff6ff; border-left: 5px solid #2563eb; border-radius: 6px; }
+    .rock-name { font-size: 1.25rem; font-weight: bold; color: #1d4ed8; margin: 4px 0; }
+    .note { font-size: 0.8rem; color: #64748b; margin-top: 8px; line-height: 1.45; }
+  </style>
+</head>
+<body>
+
+<h1>🔬 火山岩 モード組成・自動仮判定＆同定ツール（QAPF法 / HEIC対応）</h1>
+
+<div class="container">
+  <div class="panel left">
+    <div class="controls">
+      <input type="file" id="fileInput" accept="image/*,.heic,.HEIC" multiple>
+      <label>格子サイズ:
+        <select id="gridSize">
+          <option value="5">5 × 5（25点）</option>
+          <option value="6" selected>6 × 6（36点）</option>
+          <option value="8">8 × 8（64点）</option>
+          <option value="10">10 × 10（100点）</option>
+        </select>
+      </label>
+      <button onclick="prevImg()">◀ 前へ</button>
+      <span id="imgCounter">0 / 0</span>
+      <button onclick="nextImg()">次へ ▶</button>
+    </div>
+
+    <div id="statusBar"></div>
+
+    <div class="controls">
+      <button class="auto-btn" onclick="autoClassifyCurrent()">⚡ この写真を自動仮判定</button>
+      <button class="auto-all-btn" onclick="autoClassifyAll()">⚡ 全写真を一括で自動仮判定</button>
+      <label style="font-size:0.85rem; margin-left:4px;">
+        <input type="checkbox" id="ignoreEdge" checked> 視野の黒いフチ（外側）を除外
+      </label>
+    </div>
+
+    <div class="controls" id="mineralButtons"></div>
+
+    <div id="canvasWrap">
+      <canvas id="canvas" width="600" height="450"></canvas>
+    </div>
+    <p class="note">
+      使い方：①写真（HEICのままOK）をまとめて選択 → ②読み込み完了後に「⚡ 全写真を一括で自動仮判定」を押す → ③明らかに違う点だけ、鉱物ボタンを選んでクリック修正！<br>
+      ※HEICの変換には1枚あたり0.5〜1秒ほどかかります。読み込み中はそのままお待ちください。
+    </p>
+  </div>
+
+  <div class="panel right">
+    <h2 style="font-size:1.1rem; margin:0 0 8px;">📊 集計結果（全写真の合計）</h2>
+    <table>
+      <thead>
+        <tr><th>鉱物</th><th>カウント</th><th>全体比率(%)</th></tr>
+      </thead>
+      <tbody id="summaryBody"></tbody>
+    </table>
+
+    <div class="result-box">
+      <div><strong>Q・A・P 再計算（合計100%）</strong></div>
+      <div id="qapText" style="margin:6px 0; font-size:0.95rem;">Q: 0% / A: 0% / P: 0%</div>
+      <div>推定される火山岩の名称：</div>
+      <div class="rock-name" id="rockName">データ未入力</div>
+      <div id="rockNote" class="note"></div>
+    </div>
+
+    <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+      <button onclick="copyCSV()" style="background:#0f766e; color:#fff; border:none;">📋 CSVをコピー（Excel用）</button>
+      <button onclick="clearCurrent()" style="background:#dc2626; color:#fff; border:none;">この写真をリセット</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const MINERALS = [
+  { id: 'Q', name: '石英 (Q)', color: '#ef4444' },
+  { id: 'A', name: 'カリ長石 (A)', color: '#f59e0b' },
+  { id: 'P', name: '斜長石 (P)', color: '#3b82f6' },
+  { id: 'Ol', name: 'カンラン石', color: '#a855f7' },
+  { id: 'Hy', name: '紫蘇輝石', color: '#eab308' },
+  { id: 'Gm', name: '石基・その他', color: '#64748b' }
+];
+
+let selectedMineral = 'Q';
+let images = []; // { name, img, points: { "r_c": mineralId } }
+let currentIndex = -1;
+let gridN = 6;
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+const offCanvas = document.createElement('canvas');
+const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
+const statusBar = document.getElementById('statusBar');
+
+// 鉱物ボタン生成
+const btnWrap = document.getElementById('mineralButtons');
+MINERALS.forEach(m => {
+  const b = document.createElement('button');
+  b.textContent = m.name;
+  b.className = 'mineral-btn' + (m.id === selectedMineral ? ' active' : '');
+  b.style.background = m.color;
+  b.onclick = () => {
+    selectedMineral = m.id;
+    document.querySelectorAll('.mineral-btn').forEach(el => el.classList.remove('active'));
+    b.classList.add('active');
+  };
+  btnWrap.appendChild(b);
+});
+
+// 画像をImageオブジェクトとして読み込むヘルパー
+function loadImageFromBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+// 写真読み込み（HEIC自動変換対応）
+document.getElementById('fileInput').addEventListener('change', async e => {
+  const files = Array.from(e.target.files);
+  if (!files.length) return;
+
+  let loadedCount = 0;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const isHeic = file.name.toLowerCase().endsWith('.heic') || file.type === 'image/heic' || file.type === 'image/heif';
+    statusBar.textContent = `読み込み中... (${i + 1} / ${files.length}) ${isHeic ? '※HEICを変換中' : ''}`;
+
+    try {
+      let blob = file;
+      if (isHeic) {
+        const converted = await heic2any({
+          blob: file,
+          toType: 'image/jpeg',
+          quality: 0.85
+        });
+        blob = Array.isArray(converted) ? converted[0] : converted;
+      }
+      const img = await loadImageFromBlob(blob);
+      images.push({ name: file.name, img, points: {} });
+      if (currentIndex === -1) currentIndex = 0;
+      loadedCount++;
+      updateCounter();
+      draw();
+      updateSummary();
+    } catch (err) {
+      console.error('読み込み失敗:', file.name, err);
+    }
+  }
+  statusBar.textContent = `読み込み完了！（合計 ${images.length} 枚）`;
+  setTimeout(() => { statusBar.textContent = ''; }, 5000);
+});
+
+document.getElementById('gridSize').addEventListener('change', e => {
+  gridN = parseInt(e.target.value, 10);
+  draw();
+});
+
+function updateCounter() {
+  document.getElementById('imgCounter').textContent = images.length ? `${currentIndex + 1} / ${images.length}` : '0 / 0';
+}
+function prevImg() { if (currentIndex > 0) { currentIndex--; updateCounter(); draw(); } }
+function nextImg() { if (currentIndex < images.length - 1) { currentIndex++; updateCounter(); draw(); } }
+function clearCurrent() {
+  if (currentIndex >= 0 && confirm('この写真のカウントをすべて消去しますか？')) {
+    images[currentIndex].points = {};
+    draw(); updateSummary();
+  }
+}
+
+// RGB → HSV変換
+function rgbToHsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  const s = max === 0 ? 0 : d / max;
+  const v = max;
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  return { h: h * 360, s, v };
+}
+
+// 1枚の写真を自動仮判定する
+function classifyImage(item) {
+  const w = 600;
+  const h = Math.round((item.img.height / item.img.width) * 600);
+  offCanvas.width = w;
+  offCanvas.height = h;
+  offCtx.drawImage(item.img, 0, 0, w, h);
+
+  const imgData = offCtx.getImageData(0, 0, w, h).data;
+  const ignoreEdge = document.getElementById('ignoreEdge').checked;
+  const newPoints = {};
+
+  const cx = w / 2, cy = h / 2;
+  const maxRadius = Math.min(w, h) * 0.42;
+
+  for (let r = 1; r <= gridN; r++) {
+    for (let c = 1; c <= gridN; c++) {
+      const px = Math.round((w / (gridN + 1)) * c);
+      const py = Math.round((h / (gridN + 1)) * r);
+
+      if (ignoreEdge && Math.hypot(px - cx, py - cy) > maxRadius) {
+        continue;
+      }
+
+      let sumR = 0, sumG = 0, sumB = 0, sumV = 0, sumV2 = 0, cnt = 0;
+      const rad = 5;
+      for (let dy = -rad; dy <= rad; dy++) {
+        for (let dx = -rad; dx <= rad; dx++) {
+          const x = px + dx, y = py + dy;
+          if (x < 0 || x >= w || y < 0 || y >= h) continue;
+          const idx = (y * w + x) * 4;
+          const R = imgData[idx], G = imgData[idx + 1], B = imgData[idx + 2];
+          sumR += R; sumG += G; sumB += B;
+          const V = (R + G + B) / (3 * 255);
+          sumV += V; sumV2 += V * V;
+          cnt++;
+        }
+      }
+      const avgR = sumR / cnt, avgG = sumG / cnt, avgB = sumB / cnt;
+      const meanV = sumV / cnt;
+      const stdV = Math.sqrt(Math.max(0, sumV2 / cnt - meanV * meanV));
+      const hsv = rgbToHsv(avgR, avgG, avgB);
+
+      let guess = 'Gm';
+      if (hsv.s > 0.35 && ((hsv.h >= 250 && hsv.h <= 345) || hsv.h <= 25)) {
+        guess = 'Ol';
+      } else if (hsv.s > 0.32 && hsv.h >= 30 && hsv.h <= 95 && hsv.v > 0.35) {
+        guess = 'Hy';
+      } else if (stdV > 0.14) {
+        guess = 'Gm';
+      } else if (hsv.v < 0.25 && stdV < 0.08) {
+        guess = 'Q';
+      } else if (hsv.s < 0.25 && hsv.v >= 0.45) {
+        guess = 'P';
+      } else {
+        guess = 'Gm';
+      }
+      newPoints[`${r}_${c}`] = guess;
+    }
+  }
+  item.points = newPoints;
+}
+
+function autoClassifyCurrent() {
+  if (currentIndex < 0) return alert('先に写真を読み込んでください。');
+  classifyImage(images[currentIndex]);
+  draw();
+  updateSummary();
+}
+
+function autoClassifyAll() {
+  if (!images.length) return alert('先に写真を読み込んでください。');
+  images.forEach(item => classifyImage(item));
+  draw();
+  updateSummary();
+  alert(`${images.length}枚の写真を自動仮判定しました！明らかに違う点だけ手動でクリック修正してください。`);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (currentIndex < 0) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('「ファイルを選択」から顕微鏡写真を読み込んでください', canvas.width / 2, canvas.height / 2);
+    return;
+  }
+  const item = images[currentIndex];
+  const scale = Math.min(canvas.width / item.img.width, canvas.height / item.img.height);
+  const w = item.img.width * scale;
+  const h = item.img.height * scale;
+  const ox = (canvas.width - w) / 2;
+  const oy = (canvas.height - h) / 2;
+  ctx.drawImage(item.img, ox, oy, w, h);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 1;
+  for (let r = 1; r <= gridN; r++) {
+    const y = oy + (h / (gridN + 1)) * r;
+    ctx.beginPath(); ctx.moveTo(ox, y); ctx.lineTo(ox + w, y); ctx.stroke();
+  }
+  for (let c = 1; c <= gridN; c++) {
+    const x = ox + (w / (gridN + 1)) * c;
+    ctx.beginPath(); ctx.moveTo(x, oy); ctx.lineTo(x, oy + h); ctx.stroke();
+  }
+
+  for (let r = 1; r <= gridN; r++) {
+    for (let c = 1; c <= gridN; c++) {
+      const x = ox + (w / (gridN + 1)) * c;
+      const y = oy + (h / (gridN + 1)) * r;
+      const key = `${r}_${c}`;
+      const mId = item.points[key];
+      ctx.beginPath();
+      ctx.arc(x, y, mId ? 9 : 6, 0, Math.PI * 2);
+      if (mId) {
+        const m = MINERALS.find(x => x.id === mId);
+        ctx.fillStyle = m.color;
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.fill();
+      }
+    }
+  }
+}
+
+canvas.addEventListener('click', e => {
+  if (currentIndex < 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+  const item = images[currentIndex];
+  const scale = Math.min(canvas.width / item.img.width, canvas.height / item.img.height);
+  const w = item.img.width * scale;
+  const h = item.img.height * scale;
+  const ox = (canvas.width - w) / 2;
+  const oy = (canvas.height - h) / 2;
+
+  let best = null, minD = 22;
+  for (let r = 1; r <= gridN; r++) {
+    for (let c = 1; c <= gridN; c++) {
+      const x = ox + (w / (gridN + 1)) * c;
+      const y = oy + (h / (gridN + 1)) * r;
+      const d = Math.hypot(cx - x, cy - y);
+      if (d < minD) { minD = d; best = `${r}_${c}`; }
+    }
+  }
+  if (best) {
+    if (item.points[best] === selectedMineral) delete item.points[best];
+    else item.points[best] = selectedMineral;
+    draw();
+    updateSummary();
+  }
+});
+
+function updateSummary() {
+  const counts = {};
+  MINERALS.forEach(m => counts[m.id] = 0);
+  let total = 0;
+  images.forEach(item => {
+    Object.values(item.points).forEach(mId => { counts[mId]++; total++; });
+  });
+
+  const tbody = document.getElementById('summaryBody');
+  tbody.innerHTML = '';
+  MINERALS.forEach(m => {
+    const pct = total ? ((counts[m.id] / total) * 100).toFixed(1) : '0.0';
+    tbody.innerHTML += `<tr><td style="text-align:left;"><span style="display:inline-block;width:10px;height:10px;background:${m.color};margin-right:6px;border-radius:50%;"></span>${m.name}</td><td>${counts[m.id]}</td><td>${pct}%</td></tr>`;
+  });
+
+  const qapSum = counts.Q + counts.A + counts.P;
+  if (qapSum === 0) {
+    document.getElementById('qapText').textContent = 'Q: 0% / A: 0% / P: 0%';
+    document.getElementById('rockName').textContent = 'データ未入力';
+    document.getElementById('rockNote').textContent = '';
+    return;
+  }
+
+  const Q = (counts.Q / qapSum) * 100;
+  const apSum = counts.A + counts.P;
+  const A_ratio = apSum ? (counts.A / apSum) * 100 : 0;
+  const P_ratio = apSum ? (counts.P / apSum) * 100 : 0;
+  document.getElementById('qapText').textContent = `Q: ${Q.toFixed(1)}% / A比: ${A_ratio.toFixed(1)}% / P比: ${P_ratio.toFixed(1)}%`;
+
+  let name = '';
+  let note = '';
+  if (Q >= 60) {
+    name = '石英に富む火山岩（流紋岩質）';
+  } else if (Q >= 20) {
+    if (P_ratio >= 65) name = 'デイサイト（Dacite）';
+    else if (P_ratio >= 10) name = '流紋岩（Rhyolite）';
+    else name = 'アルカリ長石流紋岩';
+  } else if (Q >= 5) {
+    if (P_ratio >= 65) { name = '安山岩 / 玄武岩（または石英安山岩質）'; note = '※Q=5〜20%かつPが多い場合、有色鉱物（カンラン石・輝石など）の割合も合わせて安山岩か玄武岩か判断します。'; }
+    else if (P_ratio >= 35) name = '石英レータイト';
+    else if (P_ratio >= 10) name = '石英トラカイト';
+    else name = '石英アルカリ長石トラカイト';
+  } else {
+    if (P_ratio >= 65) { name = '安山岩 / 玄武岩'; note = '※カンラン石や紫蘇輝石が多く含まれている場合、玄武岩〜安山岩質の特徴と一致します。'; }
+    else if (P_ratio >= 35) name = 'レータイト';
+    else if (P_ratio >= 10) name = 'トラカイト';
+    else name = 'アルカリ長石トラカイト';
+  }
+
+  document.getElementById('rockName').textContent = name;
+  document.getElementById('rockNote').textContent = note;
+}
+
+function copyCSV() {
+  const counts = {};
+  MINERALS.forEach(m => counts[m.id] = 0);
+  let total = 0;
+  images.forEach(item => Object.values(item.points).forEach(mId => { counts[mId]++; total++; }));
+  let csv = '鉱物,カウント,全体比率(%)\n';
+  MINERALS.forEach(m => {
+    const pct = total ? ((counts[m.id] / total) * 100).toFixed(1) : '0.0';
+    csv += `${m.name},${counts[m.id]},${pct}\n`;
+  });
+  navigator.clipboard.writeText(csv).then(() => alert('CSVをコピーしました！Excelやスプレッドシートに貼り付けできます。'));
+}
+draw();
+</script>
+</body>
+</html>
